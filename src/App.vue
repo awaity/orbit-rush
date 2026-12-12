@@ -13,6 +13,8 @@ import {
 import { useStage } from './game/stage'
 import { space, telemetry } from './game/space'
 import Tools from './Tools.vue'
+import Level from './Level.vue'
+import { courses } from './game/race'
 
 const hud = reactive(telemetry()),
   view = reactive({ chase: false }),
@@ -25,6 +27,11 @@ function release() {
   id = -1
 }
 const {
+  level,
+  choose,
+  quality,
+  resolution,
+  cycleQuality,
   canvas,
   phase,
   start,
@@ -38,7 +45,7 @@ const {
   touch,
   press,
   again,
-} = useStage('orbit', (host) => space(host, hud, stick, view), release)
+} = useStage('orbit', courses.length, (host) => space(host, hud, stick, view), release)
 function drag(e: PointerEvent) {
   if (phase.value !== 'playing') return
   if (e.type === 'pointerdown') {
@@ -77,13 +84,22 @@ function drag(e: PointerEvent) {
     />
     <Tools
       :playing="phase === 'playing'"
-      v-bind="{ muted, full, canExpand }"
+      v-bind="{ muted, full, canExpand, quality, resolution }"
+      @quality="cycleQuality"
       @volume="volume"
       @expand="expand"
       @pause="pause"
     >
       <button title="切换视角" @click="view.chase = !view.chase"><Camera /></button>
     </Tools>
+    <Level
+      v-if="phase === 'ready'"
+      :name="courses[level].name"
+      :level="level"
+      :best="best"
+      @choose="choose"
+      >金牌 {{ courses[level].gold }} s</Level
+    >
     <div v-if="phase === 'ready'" class="launch">
       <strong>星环竞速</strong>
       <button class="primary" @click="start"><ChevronsUp />起飞</button>
@@ -110,7 +126,9 @@ function drag(e: PointerEvent) {
           >船体 {{ hud.hull }}%
         </div>
       </div>
-      <time>{{ hud.time.toFixed(2) }} s</time>
+      <time
+        >{{ hud.time.toFixed(2) }} s <span v-if="hud.streak">· ×{{ hud.streak }}</span></time
+      >
       <template v-if="touch">
         <button
           class="pad stick"
@@ -138,20 +156,29 @@ function drag(e: PointerEvent) {
           {
             loading: '正在启动',
             paused: '已暂停',
-            won: `完赛 · 第 ${hud.rank} 名`,
+            won: `${hud.medal} · 第 ${hud.rank} 名`,
             lost: '船体损毁',
             error: '无法加载，请检查网络和 WebGL 2',
           }[phase]
         }}
       </h1>
       <p v-if="phase !== 'loading' && phase !== 'error'">
-        第 {{ hud.lap }} 圈　{{ hud.time.toFixed(2) }} 秒
+        {{ courses[level].name }}　{{ hud.time.toFixed(2) }} 秒<br />精准 {{ hud.perfects }} 环　最高连环
+        {{ hud.maxStreak }}
       </p>
       <p v-if="best" class="best">最佳纪录　{{ best.toFixed(2) }} 秒</p>
       <button class="primary" v-if="phase === 'paused'" @click="start"><Play />继续</button>
       <button
+        class="primary"
+        v-if="phase === 'won' && level < courses.length - 1"
+        @click="choose(level + 1)"
+      >
+        下一关
+      </button>
+      <button v-if="['won', 'lost', 'paused'].includes(phase)" @click="choose(level)">返回选关</button>
+      <button
         v-if="phase !== 'loading' && phase !== 'error'"
-        :class="{ primary: phase !== 'paused' }"
+        :class="{ primary: phase === 'lost' || (phase === 'won' && level === courses.length - 1) }"
         @click="again"
       >
         <RotateCcw />重新起飞
@@ -172,6 +199,34 @@ main {
   top: 61%;
   filter: drop-shadow(0 12px 10px #67cfff70);
 }
+.cockpit {
+  width: max(100%, 133.333vh);
+  left: 50%;
+  translate: -50% 0;
+  isolation: isolate;
+}
+time span {
+  color: var(--accent);
+}
+@media (min-aspect-ratio: 16/10) {
+  .cockpit {
+    height: 110%;
+    top: -3%;
+  }
+  main:not(.chase) .launch,
+  main:not(.chase) .dash {
+    top: 85.5%;
+    height: 20%;
+  }
+}
+@media (min-height: 1350px) {
+  .launch > *,
+  .dash > *:not(.radar),
+  time,
+  output {
+    zoom: 1.7;
+  }
+}
 .boost {
   filter: drop-shadow(0 28px 18px #56ceff);
 }
@@ -188,7 +243,7 @@ main {
   width: 24.5%;
   height: 18%;
   color: #f2f6fb;
-  background: #050a0e;
+  background: #050a0ed9;
 }
 .launch {
   flex-direction: column;
@@ -325,9 +380,9 @@ output.miss {
     --center: 43%;
   }
   .cockpit {
-    width: 190%;
-    left: -45%;
-    height: 113%;
+    width: max(190%, 113vh);
+    left: 50%;
+    height: 105%;
   }
   .launch,
   .dash,

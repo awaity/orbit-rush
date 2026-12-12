@@ -1,11 +1,15 @@
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { clamp, texture, type Host, type Engine } from './stage'
-import { Race, count, first, gap, gateZ, path, radius, rivalSpeed } from './race'
+import { Race, count, first, radius, rivalSpeed } from './race'
 
 export const telemetry = () => ({
   speed: 0,
   rank: 6,
+  streak: 0,
+  maxStreak: 0,
+  perfects: 0,
+  medal: '',
   gate: 1,
   lap: 1,
   time: 0,
@@ -66,38 +70,49 @@ function gates() {
   const struts = new T.Mesh(mergeGeometries(copper), new T.MeshStandardMaterial({ color: 0xd77c4b }))
   const glow = mergeGeometries(light)
   return Array.from({ length: count }, (_, i) => {
-    const group = new T.Group(),
-      [x, y] = path[i % path.length]
-    const label = sign(`GATE ${String((i % path.length) + 1).padStart(2, '0')}`)
+    const group = new T.Group()
+    const label = sign(`GATE ${String((i % (count / 2)) + 1).padStart(2, '0')}`)
     label.position.set(41, 94, 4)
     label.rotation.z = -0.42
     const lamps = new T.Mesh(glow, new T.MeshBasicMaterial())
     group.add(rim.clone(), struts.clone(), lamps, label)
-    group.position.set(x, y, -gateZ(i))
     return { group, lamps }
   })
 }
 
 function road(scene: T.Scene) {
-  const posts: T.BufferGeometry[] = [],
-    lights: T.BufferGeometry[] = []
-  for (let i = 0; i < count - 1; i++) {
-    const [x, y] = path[i % path.length],
-      [x1, y1] = path[(i + 1) % path.length]
-    for (let n = 1; n < 9; n++) {
-      const t = n / 9,
-        bx = T.MathUtils.lerp(x, x1, t),
-        by = T.MathUtils.lerp(y, y1, t),
-        z = -gateZ(i) - gap * t
-      const side = x1 > x ? 1 : -1
-      posts.push(new T.CylinderGeometry(4, 3.2, 21, 6).translate(bx + side * 92, by, z))
-      lights.push(new T.BoxGeometry(6, 8, 4).translate(bx + side * 92, by + 3, z + 3))
+  const post = new T.InstancedMesh(
+    new T.CylinderGeometry(3.1, 2.8, 19, 12),
+    new T.MeshStandardMaterial({ color: 0x985438 }),
+    (count - 1) * 8,
+  )
+  const lamp = new T.InstancedMesh(
+    new T.CylinderGeometry(3.35, 3.35, 5, 12),
+    new T.MeshBasicMaterial({ color: 0xffefd1 }),
+    (count - 1) * 8,
+  )
+  scene.add(post, lamp)
+  return (race: Race) => {
+    const { path, gap, radius } = race.course
+    for (let i = 0; i < count - 1; i++) {
+      const [x, y] = path[i % path.length],
+        [x1, y1] = path[(i + 1) % path.length]
+      for (let n = 1; n < 9; n++) {
+        const t = n / 9,
+          bx = T.MathUtils.lerp(x, x1, t),
+          by = T.MathUtils.lerp(y, y1, t),
+          z = -race.gateZ(i) - gap * t
+        const side = x1 > x ? 1 : -1
+        const idx = i * 8 + n - 1
+        post.setMatrixAt(idx, new T.Matrix4().makeTranslation(bx + side * radius, by, z))
+        lamp.setMatrixAt(idx, new T.Matrix4().makeTranslation(bx + side * radius, by + 3, z))
+      }
+    }
+    for (const mesh of [post, lamp]) {
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.computeBoundingSphere()
     }
   }
-  scene.add(
-    new T.Mesh(mergeGeometries(posts), new T.MeshStandardMaterial({ color: 0x985438 })),
-    new T.Mesh(mergeGeometries(lights), new T.MeshBasicMaterial({ color: 0xfff6d6 })),
-  )
 }
 
 export async function space(
@@ -142,10 +157,22 @@ export async function space(
   const planet = new T.Group()
   sky.add(planet)
   const world = new T.Mesh(
-    new T.SphereGeometry(1435, 80, 60),
-    new T.MeshLambertMaterial({ map: stratos }),
+    new T.SphereGeometry(1435, 192, 128),
+    new T.MeshLambertMaterial({ map: stratos, emissive: 0x1f4662, emissiveIntensity: 0.45 }),
   )
   planet.add(world)
+  const air = new T.Mesh(
+    world.geometry,
+    new T.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      vertexShader: `varying float edge;void main(){vec4 p=modelViewMatrix*vec4(position,1.);edge=1.-max(0.,dot(normalize(normalMatrix*normal),normalize(-p.xyz)));gl_Position=projectionMatrix*p;}`,
+      fragmentShader: `varying float edge;void main(){gl_FragColor=vec4(.52,.8,1.,pow(edge,3.)*.84);}`,
+    }),
+  )
+  air.scale.setScalar(1.004)
+  planet.add(air)
   planet.rotation.set(0.23, 0.22, 0.24)
   const disc = new T.RingGeometry(1730, 2820, 256, 2)
   const uv = disc.attributes.uv!,
@@ -178,7 +205,23 @@ export async function space(
   eclipse.add(disc2)
   const gateset = gates()
   scene.add(...gateset.map((g) => g.group))
-  road(scene)
+  const placeRoad = road(scene)
+  const warpGeo = new T.BufferGeometry()
+  const lines = new Float32Array(6 * 260)
+  const beams = new T.BufferAttribute(lines, 3)
+  warpGeo.setAttribute('position', beams)
+  const warp = new T.LineSegments(
+    warpGeo,
+    new T.LineBasicMaterial({
+      color: 0x9bdfff,
+      transparent: true,
+      opacity: 0.58,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+    }),
+  )
+  warp.frustumCulled = false
+  sky.add(warp)
   const rivals = rivalSpeed.map(() => {
     const ship = new T.Sprite(new T.SpriteMaterial({ map: craft, transparent: true, alphaTest: 0.2 }))
     ship.scale.set(23, 6.8, 1)
@@ -186,12 +229,14 @@ export async function space(
     return ship
   })
   let race = new Race(),
+    level = 0,
     t = 0,
     aspect = 1
   function frame(dt: number, playing: boolean) {
     if (!reduced || playing) t += dt
     const r = race,
       gate = r.gate
+    const { path, gap, radius } = r.course
     const axis = (a: string, b: string) => Number(held.has(a) || held.has(b))
     if (playing) {
       r.step(dt, {
@@ -211,9 +256,21 @@ export async function space(
     camera.setViewOffset(aspect, 1, 0, 0.5 - center, aspect, 1)
     camera.updateMatrixWorld()
     sky.position.copy(camera.position)
-    const u = (r.z / (gap * path.length)) % 1
+    warp.visible = r.boosting && !reduced
+    if (warp.visible) {
+      for (let i = 0; i < 260; i++) {
+        const rad = 36 + ((i * 7) % 130),
+          x = rad * Math.sin(i * 2.4),
+          y = rad * Math.cos(i * 2.4),
+          z = -460 + ((r.z + i * 95.1) % 460)
+        beams.setXYZ(i * 2, x, y, z)
+        beams.setXYZ(i * 2 + 1, x, y, z - 18)
+      }
+      beams.needsUpdate = true
+    }
+    const u = (r.z / (gap * path.length) + [0, 0.38, 0.72][level]) % 1
     const transit = T.MathUtils.smoothstep(u, 0.08, 0.43) - T.MathUtils.smoothstep(u, 0.84, 1)
-    planet.position.set(834 - transit * 5750 - r.x * 0.85, 280 - r.y * 0.62, -2830)
+    planet.position.set(923 - transit * 5750 - r.x * 0.85, 228 - r.y * 0.62, -3070)
     planet.rotation.z = 0.25 + 0.15 * Math.sin(u * tau) + Math.sin(t * 0.25) * 0.012
     world.rotation.y = -2.4 + t * 0.018
     clouds.material.opacity =
@@ -225,11 +282,12 @@ export async function space(
       lamps.material.color.set(i === r.gate ? 0xffedd7 : 0xd88052)
     })
     rivals.forEach((ship, i) => {
-      const z = r.time * rivalSpeed[i] + 170 + i * 49
+      const z = r.rivalZ(i)
       const index = Math.max(0, Math.ceil((z - first) / gap))
       const [x, y] = path[index % path.length],
         [px, py] = path[(index + path.length - 1) % path.length]
-      const a = index ? 1 - (gateZ(index) - z) / gap : 1
+      const a = index ? 1 - (r.gateZ(index) - z) / gap : 1
+      ship.material.rotation = Math.atan2(y - py, x - px) * 0.075
       ship.position.set(
         T.MathUtils.lerp(px, x, a) + (i - 2) * 21,
         T.MathUtils.lerp(py, y, a) - 14 + Math.sin(t * 1.8 + i * 3) * 9,
@@ -238,12 +296,16 @@ export async function space(
       ship.visible = z - r.z > 17 && z - r.z < 2600
     })
     const [tx, ty] = r.target,
-      range = gateZ(r.gate) - r.z
-    const target = new T.Vector3(tx, ty, -gateZ(r.gate)).project(camera)
+      range = r.gateZ(r.gate) - r.z
+    const target = new T.Vector3(tx, ty, -r.gateZ(r.gate)).project(camera)
     const dx = tx - r.x,
       dy = ty - r.y
     Object.assign(hud, {
       speed: Math.round(r.speed),
+      streak: r.streak,
+      maxStreak: r.maxStreak,
+      perfects: r.perfects,
+      medal: r.medal,
       hull: r.hull,
       power: Math.round(r.power),
       rank: r.rank,
@@ -267,8 +329,16 @@ export async function space(
   }
   return {
     frame,
-    reset() {
-      race = new Race()
+    reset(next) {
+      race = new Race(next)
+      level = next
+      const { path } = race.course
+      gateset.forEach(({ group }, i) => {
+        const [x, y] = path[i % path.length]
+        group.position.set(x, y, -race.gateZ(i))
+        group.scale.setScalar(race.course.radius / radius)
+      })
+      placeRoad(race)
     },
     resize(a) {
       aspect = a
